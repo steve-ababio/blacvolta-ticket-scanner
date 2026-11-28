@@ -237,11 +237,17 @@ export default function EventDetailsScreen() {
               accessibilityLabel={`${ticketsMetricValue} ${ticketsMetricUnit}`}
             >
               {coverImage ? (
-                <Image
-                  source={{ uri: coverImage }}
-                  style={StyleSheet.absoluteFillObject}
-                  resizeMode="cover"
-                />
+                <>
+                  <Image
+                    source={{ uri: coverImage }}
+                    style={StyleSheet.absoluteFill}
+                    resizeMode="cover"
+                  />
+                  <View
+                    pointerEvents="none"
+                    style={styles.bentoImageOverlay}
+                  />
+                </>
               ) : null}
               <Text style={styles.bentoCardLabel}>TICKETS</Text>
               <View style={styles.bentoMetricRow}>
@@ -566,6 +572,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     overflow: 'hidden',
     position: 'relative',
+  },
+  bentoImageOverlay: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(18, 12, 8, 0.34)',
   },
   bentoCardLabel: {
     fontFamily: FONTS.regular,

@@ -193,13 +193,13 @@ export function AmbientScreenBackground({
     <View style={styles.container}>
       <Image
         source={{ uri: ATMOSPHERIC_BG_URI }}
-        style={StyleSheet.absoluteFillObject}
+        style={StyleSheet.absoluteFill}
         resizeMode="stretch"
       />
       {imageUri ? (
         <Image
           source={{ uri: imageUri }}
-          style={[StyleSheet.absoluteFillObject, { opacity: 0.45 }]}
+          style={[StyleSheet.absoluteFill, { opacity: 0.45 }]}
           blurRadius={30}
           resizeMode="cover"
         />

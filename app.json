@@ -4,7 +4,7 @@
     "slug": "blacvolta-checkin",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/logo.png",
+    "icon": "./assets/images/icon.png",
     "scheme": "blacvolta-checkin",
     "userInterfaceStyle": "automatic",
     "newArchEnabled": true,
@@ -17,19 +17,33 @@
       "supportsTablet": true,
       "bundleIdentifier": "com.blacvolta.ticketcheckin",
       "infoPlist": {
-        "NSCameraUsageDescription": "BlacVolta Check-In requires camera access to scan attendee ticket QR codes at the event entrance."
+        "NSCameraUsageDescription": "BlacVolta Check-In requires camera access to scan attendee ticket QR codes at the event entrance.",
+        "ITSAppUsesNonExemptEncryption": false
       }
+    },
+    "web": {
+      "bundler": "metro",
+      "output": "static",
+      "favicon": "./public/favicon.png",
+      "backgroundColor": "#120C08",
+      "themeColor": "#5E4736",
+      "name": "BlacVolta Check-In",
+      "shortName": "BV Check-In",
+      "lang": "en",
+      "display": "standalone",
+      "orientation": "portrait"
     },
     "android": {
       "package": "com.blacvolta.ticketcheckin",
+      "softwareKeyboardLayoutMode": "pan",
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.VIBRATE",
         "android.permission.RECORD_AUDIO"
       ],
       "adaptiveIcon": {
-        "foregroundImage": "./assets/images/logo.png",
-        "backgroundColor": "#09090B"
+        "foregroundImage": "./assets/images/icon.png",
+        "backgroundColor": "#000000"
       }
     },
     "plugins": [
@@ -40,7 +54,10 @@
         {
           "cameraPermission": "Allow BlacVolta Check-In to access your camera to scan attendee QR tickets at the gate."
         }
-      ]
+      ],
+      "expo-mlkit-ocr",
+      "expo-audio",
+      "expo-video"
     ],
     "experiments": {
       "typedRoutes": true

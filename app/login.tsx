@@ -99,12 +99,15 @@ export default function LoginScreen() {
         <ConnectionBanner />
         <KeyboardAvoidingView
           style={styles.flex}
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+          behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          keyboardVerticalOffset={Platform.OS === 'ios' ? 12 : 24}
         >
           <ScrollView
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode="on-drag"
             showsVerticalScrollIndicator={false}
+            bounces={false}
           >
             {/* Top Brand Row */}
             <View style={styles.topRow}>
@@ -295,10 +298,10 @@ export default function LoginScreen() {
                 size={16}
                 color="rgba(255,255,255,0.7)"
               />
-              <Text style={styles.footerText}>
+              {/* <Text style={styles.footerText}>
                 Protected by encrypted session storage. Ticket validation is
                 enforced server-side.
-              </Text>
+              </Text> */}
             </View>
           </ScrollView>
         </KeyboardAvoidingView>
@@ -318,7 +321,8 @@ const styles = StyleSheet.create({
     flexGrow: 1,
     justifyContent: 'center',
     paddingHorizontal: 22,
-    paddingVertical: 28,
+    paddingTop: 16,
+    paddingBottom: 54,
   },
   topRow: {
     flexDirection: 'row',

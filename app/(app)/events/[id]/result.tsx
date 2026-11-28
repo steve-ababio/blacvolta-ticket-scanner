@@ -193,7 +193,11 @@ export default function VerificationResultScreen() {
 
             <View style={styles.metaRow}>
               <Text style={styles.metaLabel}>Ticket Reference</Text>
-              <Text style={styles.metaMonoValue}>
+              <Text
+                style={styles.metaMonoValue}
+                numberOfLines={1}
+                ellipsizeMode="middle"
+              >
                 {lastVerificationResult.ticketReference}
               </Text>
             </View>
@@ -382,6 +386,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 14,
     paddingVertical: 12,
     gap: 12,
+    overflow: 'hidden',
   },
   priorUseHighlight: {
     backgroundColor: COLORS.warningBg,
@@ -390,6 +395,7 @@ const styles = StyleSheet.create({
     fontFamily: FONTS.light,
     fontSize: 13,
     color: 'rgba(255, 255, 255, 0.78)',
+    flexShrink: 0,
   },
   metaValue: {
     fontFamily: FONTS.regular,
@@ -397,12 +403,16 @@ const styles = StyleSheet.create({
     color: '#FFFFFF',
     textAlign: 'right',
     flex: 1,
+    flexShrink: 1,
   },
   metaMonoValue: {
     fontFamily: FONTS.medium,
     fontSize: 14,
     color: '#FFFFFF',
     letterSpacing: 0.4,
+    textAlign: 'right',
+    flex: 1,
+    flexShrink: 1,
   },
   floatingDockContainer: {
     position: 'absolute',

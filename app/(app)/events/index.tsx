@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ActivityIndicator,
+  Animated,
   FlatList,
   Image,
   Modal,
@@ -19,15 +19,16 @@ import {
   addDays,
   addMonths,
   eachDayOfInterval,
+  endOfDay,
   endOfMonth,
   endOfWeek,
   format,
   isSameDay,
   isSameMonth,
   isToday,
+  startOfDay,
   startOfMonth,
   startOfWeek,
-  subDays,
   subMonths,
 } from 'date-fns';
 import { BvEvent, EventLifecycleFilter } from '@/domain/models';
@@ -38,6 +39,8 @@ import { useEventVerification } from '@/context/EventVerificationContext';
 import { AmbientScreenBackground } from '@/components/AmbientScreenBackground';
 import { ConnectionBanner } from '@/components/ConnectionBanner';
 import { EventCardItem } from '@/components/EventCardItem';
+import { EventsLoadingIndicator } from '@/components/EventsLoadingIndicator';
+import { AnimatedFilterTabs } from '@/components/AnimatedFilterTabs';
 import { COLORS } from '@/theme/colors';
 import { FONTS } from '@/theme/typography';
 
@@ -47,6 +50,122 @@ const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 function toIsoDateString(date: Date): string {
   return format(date, 'yyyy-MM-dd');
 }
+
+function doesEventHappenOnDate(event: BvEvent, targetDate: Date): boolean {
+  const startRaw = new Date(event.start_date);
+  if (Number.isNaN(startRaw.getTime())) {
+    return false;
+  }
+
+  if (isSameDay(startRaw, targetDate)) {
+    return true;
+  }
+
+  const endRaw = event.end_date ? new Date(event.end_date) : startRaw;
+  const validEnd = Number.isNaN(endRaw.getTime()) ? startRaw : endRaw;
+
+  const targetDayStart = startOfDay(targetDate).getTime();
+  const targetDayEnd = endOfDay(targetDate).getTime();
+  const eventDayStart = startOfDay(startRaw).getTime();
+  const eventDayEnd = endOfDay(validEnd).getTime();
+
+  return eventDayStart <= targetDayEnd && eventDayEnd >= targetDayStart;
+}
+
+interface AnimatedDayCardProps {
+  date: Date;
+  isSelected: boolean;
+  isTodayDate: boolean;
+  onSelect: (date: Date) => void;
+}
+
+const AnimatedDayCard: React.FC<AnimatedDayCardProps> = ({
+  date,
+  isSelected,
+  isTodayDate,
+  onSelect,
+}) => {
+  const scaleAnim = useRef(new Animated.Value(isSelected ? 1.04 : 1)).current;
+  const pressAnim = useRef(new Animated.Value(1)).current;
+
+  useEffect(() => {
+    Animated.spring(scaleAnim, {
+      toValue: isSelected ? 1.04 : 1,
+      useNativeDriver: true,
+      friction: 7,
+      tension: 60,
+    }).start();
+  }, [isSelected, scaleAnim]);
+
+  const handlePressIn = () => {
+    Animated.timing(pressAnim, {
+      toValue: 0.94,
+      duration: 120,
+      useNativeDriver: true,
+    }).start();
+  };
+
+  const handlePressOut = () => {
+    Animated.spring(pressAnim, {
+      toValue: 1,
+      useNativeDriver: true,
+      friction: 6,
+    }).start();
+  };
+
+  return (
+    <Animated.View
+      style={[
+        styles.animatedCardWrapper,
+        {
+          transform: [{ scale: Animated.multiply(scaleAnim, pressAnim) }],
+        },
+      ]}
+    >
+      <Pressable
+        onPress={() => onSelect(date)}
+        onPressIn={handlePressIn}
+        onPressOut={handlePressOut}
+        style={[
+          styles.dayStripCard,
+          isSelected && styles.dayStripCardSelected,
+          !isSelected && isTodayDate && styles.dayStripCardToday,
+        ]}
+        accessibilityRole="button"
+        accessibilityLabel={format(date, 'EEEE, MMMM d, yyyy')}
+        accessibilityState={{ selected: isSelected }}
+      >
+        <Text
+          style={[
+            styles.dayStripWeekday,
+            isSelected && styles.dayStripWeekdaySelected,
+          ]}
+        >
+          {format(date, 'EEE').toUpperCase()}
+        </Text>
+        <Text
+          style={[
+            styles.dayStripDateNum,
+            isSelected && styles.dayStripDateNumSelected,
+          ]}
+        >
+          {format(date, 'd')}
+        </Text>
+        <View
+          style={[
+            styles.dayStripIndicator,
+            isSelected
+              ? styles.dayStripIndicatorSelected
+              : isTodayDate
+              ? styles.dayStripIndicatorToday
+              : styles.dayStripIndicatorEmpty,
+          ]}
+        />
+      </Pressable>
+    </Animated.View>
+  );
+};
+
 
 /**
  * Required Screen 3: Events List
@@ -58,7 +177,7 @@ export default function EventsListScreen() {
   const { cacheEvents } = useEventVerification();
   const router = useRouter();
 
-  const [selectedDate, setSelectedDate] = useState<Date | null>(null);
+  const [selectedDate, setSelectedDate] = useState<Date>(() => new Date());
   const [isDatePickerVisible, setIsDatePickerVisible] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState<Date>(() => new Date());
 
@@ -81,39 +200,64 @@ export default function EventsListScreen() {
     return eachDayOfInterval({ start: gridStart, end: gridEnd });
   }, [calendarMonth]);
 
+  const selectedYear = selectedDate.getFullYear();
+  const selectedMonth = selectedDate.getMonth();
+  const stripDays = useMemo(() => {
+    const monthStart = startOfMonth(selectedDate);
+    const monthEnd = endOfMonth(monthStart);
+    return eachDayOfInterval({ start: monthStart, end: monthEnd });
+  }, [selectedYear, selectedMonth]);
+
+  const dayCardsScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+
+  // Auto-scroll day cards strip so the selected day is visible in viewport
+  useEffect(() => {
+    const dayIndex = selectedDate.getDate() - 1; // 0-indexed day of the month
+    if (dayIndex >= 0) {
+      // 60 card width + 10 gap = 70px per day card
+      const targetOffset = Math.max(0, dayIndex * 70 - 100);
+      const timer = setTimeout(() => {
+        dayCardsScrollRef.current?.scrollTo({ x: targetOffset, animated: true });
+      }, 50);
+      return () => clearTimeout(timer);
+    }
+  }, [selectedDate]);
+
   const fetchEventsPage = useCallback(
     async (pageNum: number, mode: 'initial' | 'refresh' | 'more') => {
       if (!user) return;
 
-      if (mode === 'initial') setIsLoading(true);
+      if (mode === 'initial') {
+        setIsLoading(true);
+        setEvents([]);
+      }
       if (mode === 'refresh') setIsRefreshing(true);
       if (mode === 'more') setIsLoadingMore(true);
       setErrorMessage(null);
 
       try {
-        const now = new Date();
-        const startDate = selectedDate
-          ? toIsoDateString(selectedDate)
-          : toIsoDateString(subDays(now, 30));
-        const endDate = selectedDate
-          ? toIsoDateString(selectedDate)
-          : toIsoDateString(addDays(now, 90));
+        const dateStr = toIsoDateString(selectedDate);
 
         const result = await EventService.getEvents({
-          startDate,
-          endDate,
+          startDate: dateStr,
+          endDate: dateStr,
           userType: user.userType || user.role,
+          role: user.role,
           page: pageNum,
           limit: PAGE_LIMIT,
         });
 
-        cacheEvents(result.events);
+        const dateScopedEvents = result.events.filter((ev) =>
+          doesEventHappenOnDate(ev, selectedDate)
+        );
+
+        cacheEvents(dateScopedEvents);
 
         setEvents((prev) => {
-          if (pageNum === 1) return result.events;
+          if (pageNum === 1) return dateScopedEvents;
           const map = new Map<number, BvEvent>();
           for (const e of prev) map.set(Number(e.id), e);
-          for (const e of result.events) map.set(Number(e.id), e);
+          for (const e of dateScopedEvents) map.set(Number(e.id), e);
           return Array.from(map.values());
         });
 
@@ -152,6 +296,10 @@ export default function EventsListScreen() {
 
     return events
       .filter((event) => {
+        if (!doesEventHappenOnDate(event, selectedDate)) {
+          return false;
+        }
+
         if (statusFilter !== 'all') {
           const eligibility = evaluateEventEligibility(event);
           if (eligibility.operationalState !== statusFilter) {
@@ -181,7 +329,16 @@ export default function EventsListScreen() {
         (a, b) =>
           new Date(a.start_date).getTime() - new Date(b.start_date).getTime()
       );
-  }, [events, searchQuery, statusFilter]);
+  }, [events, searchQuery, selectedDate, statusFilter]);
+
+  const handleMonthChange = (direction: -1 | 1) => {
+    const newDate =
+      direction === 1
+        ? addMonths(selectedDate, 1)
+        : subMonths(selectedDate, 1);
+    setSelectedDate(newDate);
+    setCalendarMonth(newDate);
+  };
 
   const handleOpenDetails = (event: BvEvent) => {
     router.push(`/(app)/events/${event.id}`);
@@ -204,7 +361,7 @@ export default function EventsListScreen() {
     { key: 'completed', label: 'Completed' },
   ];
 
-  const activeDisplayDate = selectedDate || new Date();
+  const activeDisplayDate = selectedDate;
 
   return (
     <AmbientScreenBackground>
@@ -215,7 +372,7 @@ export default function EventsListScreen() {
         <View style={styles.header}>
           <View style={styles.logoCircle}>
             <Image
-              source={require('../../../assets/images/logo.png')}
+              source={require('@assets/images/logo.png')}
               style={styles.logo}
               resizeMode="contain"
             />
@@ -231,51 +388,94 @@ export default function EventsListScreen() {
           </Pressable>
         </View>
 
-        {/* Editorial Date Heading + Custom Date Selector Trigger */}
+        {/* Editorial Date Heading + Month Chevrons + Custom Date Selector Trigger */}
         <View style={styles.editorialDateRow}>
           <Pressable
             onPress={() => {
-              setCalendarMonth(selectedDate || new Date());
+              setCalendarMonth(selectedDate);
               setIsDatePickerVisible(true);
             }}
             style={styles.dateTitlePressable}
             accessibilityRole="button"
             accessibilityLabel="Select a custom date"
           >
-            <Text style={styles.editorialDateText}>
+            <Text style={styles.editorialDateText} numberOfLines={1}>
               {format(activeDisplayDate, 'd MMMM')}
             </Text>
           </Pressable>
 
-          <View style={styles.dateActionsRight}>
-            {selectedDate !== null && (
-              <Pressable
-                onPress={() => setSelectedDate(null)}
-                style={styles.clearDatePill}
-                accessibilityRole="button"
-                accessibilityLabel="Clear custom date filter"
-              >
-                <Ionicons name="close" size={15} color="#FFFFFF" />
-              </Pressable>
-            )}
+          {/* Month Navigation Chevrons */}
+          <View style={styles.monthNavContainer}>
+            <Pressable
+              onPress={() => handleMonthChange(-1)}
+              style={({ pressed }) => [
+                styles.monthNavButton,
+                pressed && styles.monthNavButtonPressed,
+              ]}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Previous month"
+            >
+              <Ionicons name="chevron-back" size={16} color="#FFFFFF" />
+            </Pressable>
+            <Pressable
+              onPress={() => handleMonthChange(1)}
+              style={({ pressed }) => [
+                styles.monthNavButton,
+                pressed && styles.monthNavButtonPressed,
+              ]}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel="Next month"
+            >
+              <Ionicons name="chevron-forward" size={16} color="#FFFFFF" />
+            </Pressable>
+          </View>
 
+          <View style={styles.dateActionsRight}>
             <Pressable
               onPress={() => {
-                setCalendarMonth(selectedDate || new Date());
+                setCalendarMonth(selectedDate);
                 setIsDatePickerVisible(true);
               }}
               style={styles.calendarTriggerBtn}
               accessibilityRole="button"
               accessibilityLabel="Open custom date picker"
             >
-              <Ionicons name="calendar-outline" size={18} color="#FFFFFF" />
+              <Ionicons name="calendar-outline" size={15} color="#FFFFFF" />
               <Text style={styles.calendarTriggerText}>
-                {selectedDate
-                  ? format(selectedDate, 'MMM d, yyyy')
-                  : 'Custom Date'}
+                {format(selectedDate, 'MMM d, yyyy')}
               </Text>
             </Pressable>
           </View>
+        </View>
+
+        {/* Animated Horizontal Day Cards Strip */}
+        <View style={styles.dayCardsSection}>
+          <ScrollView
+            ref={dayCardsScrollRef}
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.dayCardsScrollView}
+            contentContainerStyle={styles.dayCardsRow}
+          >
+            {stripDays.map((day) => {
+              const isSelected = isSameDay(day, selectedDate);
+              const isTodayDate = isToday(day);
+              return (
+                <AnimatedDayCard
+                  key={day.toISOString()}
+                  date={day}
+                  isSelected={isSelected}
+                  isTodayDate={isTodayDate}
+                  onSelect={(d) => {
+                    setSelectedDate(d);
+                    setCalendarMonth(d);
+                  }}
+                />
+              );
+            })}
+          </ScrollView>
         </View>
 
         {/* Search & Status Filters */}
@@ -315,39 +515,17 @@ export default function EventsListScreen() {
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.filterTabsRow}
           >
-            {filterTabs.map((tab) => {
-              const active = statusFilter === tab.key;
-              return (
-                <Pressable
-                  key={tab.key}
-                  onPress={() => setStatusFilter(tab.key)}
-                  style={[styles.filterTab, active && styles.filterTabActive]}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
-                >
-                  <Text
-                    style={[
-                      styles.filterTabText,
-                      active && styles.filterTabTextActive,
-                    ]}
-                  >
-                    {tab.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+            <AnimatedFilterTabs
+              tabs={filterTabs}
+              activeKey={statusFilter}
+              onSelect={setStatusFilter}
+            />
           </ScrollView>
         </View>
 
         {/* Events List Content */}
         {isLoading ? (
-          <View style={styles.centerState}>
-            <ActivityIndicator size="large" color="#FFFFFF" />
-            <Text style={styles.stateTitle}>Loading authorised events…</Text>
-            <Text style={styles.stateSubtitle}>
-              Syncing event permissions with BlacVolta
-            </Text>
-          </View>
+          <EventsLoadingIndicator />
         ) : errorMessage && events.length === 0 ? (
           <View style={styles.centerState}>
             <View style={styles.errorIconCircle}>
@@ -402,20 +580,15 @@ export default function EventsListScreen() {
                 />
                 <Text style={styles.stateTitle}>No Matching Events Found</Text>
                 <Text style={styles.stateSubtitle}>
-                  {searchQuery ||
-                  statusFilter !== 'all' ||
-                  selectedDate !== null
-                    ? 'No events match your current search or custom date selection.'
-                    : 'There are currently no published events assigned to your account.'}
+                  {`No ${
+                    statusFilter === 'all' ? '' : `${statusFilter} `
+                  }events scheduled on ${format(selectedDate, 'MMMM d, yyyy')}.`}
                 </Text>
-                {(searchQuery !== '' ||
-                  statusFilter !== 'all' ||
-                  selectedDate !== null) && (
+                {(searchQuery !== '' || statusFilter !== 'all') && (
                   <Pressable
                     onPress={() => {
                       setSearchQuery('');
                       setStatusFilter('all');
-                      setSelectedDate(null);
                     }}
                     style={styles.resetFiltersBtn}
                     accessibilityRole="button"
@@ -426,11 +599,7 @@ export default function EventsListScreen() {
               </View>
             }
             ListFooterComponent={
-              isLoadingMore ? (
-                <View style={styles.footerLoader}>
-                  <ActivityIndicator size="small" color="#FFFFFF" />
-                </View>
-              ) : null
+              isLoadingMore ? <EventsLoadingIndicator compact /> : undefined
             }
           />
         )}
@@ -490,42 +659,44 @@ export default function EventsListScreen() {
 
               <View style={styles.weekdaysRow}>
                 {WEEKDAYS.map((day) => (
-                  <Text key={day} style={styles.weekdayText}>
-                    {day}
-                  </Text>
+                  <View key={day} style={styles.weekdayCol}>
+                    <Text style={styles.weekdayText}>{day}</Text>
+                  </View>
                 ))}
               </View>
 
               <View style={styles.daysGrid}>
                 {calendarDays.map((day) => {
                   const inCurrentMonth = isSameMonth(day, calendarMonth);
-                  const isSelected =
-                    selectedDate !== null && isSameDay(day, selectedDate);
+                  const isSelected = isSameDay(day, selectedDate);
                   const isTodayDate = isToday(day);
 
                   return (
-                    <Pressable
-                      key={day.toISOString()}
-                      onPress={() => {
-                        setSelectedDate(day);
-                        setIsDatePickerVisible(false);
-                      }}
-                      style={[
-                        styles.dayCell,
-                        isSelected && styles.dayCellSelected,
-                        !isSelected && isTodayDate && styles.dayCellToday,
-                      ]}
-                    >
-                      <Text
+                    <View key={day.toISOString()} style={styles.dayCellWrapper}>
+                      <Pressable
+                        onPress={() => {
+                          setSelectedDate(day);
+                          setIsDatePickerVisible(false);
+                        }}
                         style={[
-                          styles.dayCellText,
-                          !inCurrentMonth && styles.dayCellOutsideText,
-                          isSelected && styles.dayCellSelectedText,
+                          styles.dayCell,
+                          isSelected && styles.dayCellSelected,
+                          !isSelected && isTodayDate && styles.dayCellToday,
                         ]}
+                        accessibilityRole="button"
+                        accessibilityLabel={format(day, 'MMMM d, yyyy')}
                       >
-                        {format(day, 'd')}
-                      </Text>
-                    </Pressable>
+                        <Text
+                          style={[
+                            styles.dayCellText,
+                            !inCurrentMonth && styles.dayCellOutsideText,
+                            isSelected && styles.dayCellSelectedText,
+                          ]}
+                        >
+                          {format(day, 'd')}
+                        </Text>
+                      </Pressable>
+                    </View>
                   );
                 })}
               </View>
@@ -542,18 +713,6 @@ export default function EventsListScreen() {
                 >
                   <Text style={styles.todayQuickBtnText}>Today</Text>
                 </Pressable>
-
-                {selectedDate !== null && (
-                  <Pressable
-                    onPress={() => {
-                      setSelectedDate(null);
-                      setIsDatePickerVisible(false);
-                    }}
-                    style={styles.clearQuickBtn}
-                  >
-                    <Text style={styles.clearQuickBtnText}>Clear Date</Text>
-                  </Pressable>
-                )}
               </View>
             </Pressable>
           </Pressable>
@@ -599,10 +758,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 22,
+    paddingHorizontal: 20,
     paddingTop: 6,
-    paddingBottom: 8,
-    gap: 12,
+    paddingBottom: 6,
+    gap: 8,
   },
   dateTitlePressable: {
     flexShrink: 1,
@@ -610,9 +769,31 @@ const styles = StyleSheet.create({
   editorialDateText: {
     fontFamily: FONTS.light,
     fontSize: 22,
-    lineHeight: 46,
+    lineHeight: 30,
     color: '#FFFFFF',
     letterSpacing: -0.5,
+  },
+  monthNavContainer: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    backgroundColor: 'rgba(255, 255, 255, 0.08)',
+    borderRadius: 20,
+    padding: 3,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  monthNavButton: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255, 255, 255, 0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  monthNavButtonPressed: {
+    backgroundColor: 'rgba(255, 255, 255, 0.28)',
+    transform: [{ scale: 0.94 }],
   },
   dateActionsRight: {
     flexDirection: 'row',
@@ -630,16 +811,94 @@ const styles = StyleSheet.create({
   calendarTriggerBtn: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 6,
     backgroundColor: COLORS.surfaceLightGlass,
-    paddingHorizontal: 14,
-    paddingVertical: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
     borderRadius: 999,
   },
   calendarTriggerText: {
     fontFamily: FONTS.regular,
-    fontSize: 12.5,
+    fontSize: 12,
     color: '#FFFFFF',
+  },
+  dayCardsSection: {
+    paddingTop: 2,
+    paddingBottom: 6,
+  },
+  dayCardsScrollView: {
+    overflow: 'visible',
+  },
+  dayCardsRow: {
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    gap: 10,
+    alignItems: 'center',
+  },
+  animatedCardWrapper: {
+    paddingVertical: 4,
+  },
+  dayStripCard: {
+    width: 60,
+    height: 82,
+    borderRadius: 22,
+    backgroundColor: COLORS.surfaceLightGlass,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 8,
+    gap: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.12)',
+  },
+  dayStripCardSelected: {
+    backgroundColor: '#FFFFFF',
+    borderColor: '#FFFFFF',
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.22,
+    shadowRadius: 8,
+    elevation: 4,
+  },
+  dayStripCardToday: {
+    borderColor: 'rgba(255, 255, 255, 0.45)',
+    backgroundColor: 'rgba(255, 255, 255, 0.18)',
+  },
+  dayStripWeekday: {
+    fontFamily: FONTS.regular,
+    fontSize: 10.5,
+    letterSpacing: 0.6,
+    color: 'rgba(255, 255, 255, 0.72)',
+    includeFontPadding: false,
+  },
+  dayStripWeekdaySelected: {
+    fontFamily: FONTS.medium,
+    color: '#140E0A',
+  },
+  dayStripDateNum: {
+    fontFamily: FONTS.regular,
+    fontSize: 20,
+    color: '#FFFFFF',
+    letterSpacing: -0.3,
+    includeFontPadding: false,
+  },
+  dayStripDateNumSelected: {
+    fontFamily: FONTS.semiBold,
+    color: '#140E0A',
+  },
+  dayStripIndicator: {
+    width: 4,
+    height: 4,
+    borderRadius: 2,
+    marginTop: 2,
+  },
+  dayStripIndicatorSelected: {
+    backgroundColor: '#140E0A',
+  },
+  dayStripIndicatorToday: {
+    backgroundColor: 'rgba(255, 255, 255, 0.85)',
+  },
+  dayStripIndicatorEmpty: {
+    backgroundColor: 'transparent',
   },
   controlsSection: {
     paddingTop: 4,
@@ -665,24 +924,6 @@ const styles = StyleSheet.create({
     paddingHorizontal: 20,
     paddingTop: 12,
     gap: 8,
-  },
-  filterTab: {
-    paddingHorizontal: 18,
-    paddingVertical: 9,
-    borderRadius: 999,
-    backgroundColor: COLORS.surfacePillGlass,
-  },
-  filterTabActive: {
-    backgroundColor: '#FFFFFF',
-  },
-  filterTabText: {
-    fontFamily: FONTS.regular,
-    fontSize: 12.5,
-    color: 'rgba(255, 255, 255, 0.88)',
-  },
-  filterTabTextActive: {
-    fontFamily: FONTS.medium,
-    color: '#140E0A',
   },
   listContent: {
     paddingHorizontal: 20,
@@ -812,25 +1053,34 @@ const styles = StyleSheet.create({
   },
   weekdaysRow: {
     flexDirection: 'row',
-    justifyContent: 'space-around',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  weekdayCol: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   weekdayText: {
-    width: 40,
     textAlign: 'center',
     fontFamily: FONTS.light,
     fontSize: 12,
-    color: 'rgba(255, 255, 255, 0.6)',
+    color: 'rgba(255, 255, 255, 0.65)',
   },
   daysGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    justifyContent: 'space-around',
-    rowGap: 6,
+    rowGap: 8,
+  },
+  dayCellWrapper: {
+    width: '14.2857%',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   dayCell: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -839,17 +1089,20 @@ const styles = StyleSheet.create({
   },
   dayCellToday: {
     backgroundColor: 'rgba(255, 255, 255, 0.16)',
+    borderWidth: 1,
+    borderColor: 'rgba(255, 255, 255, 0.4)',
   },
   dayCellText: {
-    fontFamily: FONTS.regular,
-    fontSize: 13.5,
+    fontFamily: FONTS.medium,
+    fontSize: 14,
     color: '#FFFFFF',
   },
   dayCellOutsideText: {
+    fontFamily: FONTS.light,
     color: 'rgba(255, 255, 255, 0.28)',
   },
   dayCellSelectedText: {
-    fontFamily: FONTS.medium,
+    fontFamily: FONTS.semiBold,
     color: '#140E0A',
   },
   calendarFooterRow: {

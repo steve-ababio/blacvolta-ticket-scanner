@@ -67,7 +67,7 @@ export const TicketVerificationService = {
     try {
       const deviceId = await CredentialStorage.getOrCreateDeviceId();
       const response = await apiClient.post<CheckInApiResponseDto>(
-        '/api/tickets/check-in',
+        '/api/v2/merchant/check-ins',
         payload,
         {
           headers: {

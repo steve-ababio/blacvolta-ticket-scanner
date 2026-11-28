@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated,
   AppState,
   AppStateStatus,
@@ -8,6 +9,7 @@ import {
   Image,
   LayoutChangeEvent,
   Linking,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -17,6 +19,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import {
   BarcodeScanningResult,
   CameraView,
+  LensInfo,
   useCameraPermissions,
 } from 'expo-camera';
 import { Ionicons } from '@expo/vector-icons';
@@ -25,6 +28,7 @@ import { evaluateEventEligibility } from '@/domain/eventEligibility';
 import { useEventVerification } from '@/context/EventVerificationContext';
 import { useQrScannerLock } from '@/hooks/useQrScannerLock';
 import { useTicketVerification } from '@/hooks/useTicketVerification';
+import { useTicketImageOcr } from '@/hooks/useTicketImageOcr';
 import { AmbientScreenBackground } from '@/components/AmbientScreenBackground';
 import { ConnectionBanner } from '@/components/ConnectionBanner';
 import { COLORS } from '@/theme/colors';
@@ -60,6 +64,29 @@ export default function QrScannerScreen() {
 
   const { acquireLock, releaseLock } = useQrScannerLock({ cooldownMs: 2500 });
   const { isVerifying, verifyTicket } = useTicketVerification();
+  const { isScanning: isOcrScanning, extractTicketFromImage } = useTicketImageOcr();
+
+  /** Ref to the CameraView so we can call takePictureAsync */
+  const cameraRef = useRef<CameraView>(null);
+
+  /** Whether an OCR capture is in progress (UI feedback) */
+  const [captureMode, setCaptureMode] = useState<'qr' | 'ocr'>('qr');
+  const [availableLenses, setAvailableLenses] = useState<LensInfo[]>([]);
+
+  const ultraWideLensDeviceType = React.useMemo(() => {
+    const ultraWide = availableLenses.find(
+      (lens) =>
+        lens.deviceType === 'AVCaptureDeviceTypeBuiltInUltraWideCamera' ||
+        /ultra\s*wide/i.test(lens.deviceType) ||
+        /ultra\s*wide/i.test(lens.localizedName)
+    );
+    return (
+      ultraWide?.deviceType ??
+      (Platform.OS === 'ios'
+        ? 'AVCaptureDeviceTypeBuiltInUltraWideCamera'
+        : undefined)
+    );
+  }, [availableLenses]);
 
   useEffect(() => {
     scanLineProgress.setValue(0);
@@ -151,6 +178,64 @@ export default function QrScannerScreen() {
       verifyTicket,
     ]
   );
+
+  /**
+   * Capture a photo, extract the TKT... or #TKT... ticket ID via on-device OCR,
+   * then run the same verifyTicket flow as a QR scan.
+   */
+  const handleCaptureOcr = useCallback(async () => {
+    if (isVerifying || isOcrScanning) return;
+    if (eligibility && !eligibility.canScan) return;
+
+    if (!cameraRef.current) return;
+
+    try {
+      const photo = await cameraRef.current.takePictureAsync({
+        quality: 0.85,
+        skipProcessing: false,
+      });
+
+      if (!photo?.uri) return;
+
+      const ocrResult = await extractTicketFromImage(photo.uri);
+
+      if (!ocrResult.ok) {
+        Alert.alert('No Ticket ID Found', ocrResult.error, [{ text: 'OK' }]);
+        return;
+      }
+
+      // Debounce the same way QR scanning does
+      if (!acquireLock(ocrResult.ticketText)) return;
+
+      const result = await verifyTicket({
+        rawInput: ocrResult.ticketText,
+        source: 'MANUAL_CODE', // text capture uses the same manual path
+        eventId,
+        eventTitle,
+        eventLocation,
+      });
+
+      if (result) {
+        router.push(`/(app)/events/${eventId}/result`);
+      } else {
+        releaseLock();
+      }
+    } catch {
+      Alert.alert('Capture Failed', 'Could not take photo. Try again.');
+    }
+  }, [
+    acquireLock,
+    eligibility,
+    eventId,
+    eventLocation,
+    eventTitle,
+    extractTicketFromImage,
+    isOcrScanning,
+    isVerifying,
+    releaseLock,
+    router,
+    verifyTicket,
+  ]);
 
   // Guard if event is not eligible for scanning
   if (eligibility && !eligibility.canScan) {
@@ -304,22 +389,37 @@ export default function QrScannerScreen() {
       {/* Full-Screen Bleed Camera Feed */}
       {shouldRenderCamera ? (
         <CameraView
-          style={StyleSheet.absoluteFillObject}
+          ref={cameraRef}
+          style={StyleSheet.absoluteFill}
           facing="back"
+          selectedLens={
+            captureMode === 'ocr' ? ultraWideLensDeviceType : undefined
+          }
           zoom={
-            lensMode === 'telephoto'
-              ? 0.25
-              : lensMode === 'telephoto3x'
-              ? 0.35
-              : 0
+            captureMode === 'ocr'
+              ? 0
+              : lensMode === 'telephoto'
+                ? 0.25
+                : lensMode === 'telephoto3x'
+                  ? 0.35
+                  : 0
           }
           autofocus="on"
           enableTorch={torchEnabled}
           barcodeScannerSettings={{
             barcodeTypes: ['qr'],
           }}
+          onAvailableLensesChanged={({ lenses }) => {
+            setAvailableLenses(lenses ?? []);
+          }}
           onCameraReady={() => {
             setCameraError(null);
+            if (Platform.OS === 'ios') {
+              cameraRef.current
+                ?.getAvailableLensesAsync()
+                .then((lenses) => setAvailableLenses(lenses ?? []))
+                .catch(() => {});
+            }
           }}
           onBarcodeScanned={isVerifying ? undefined : handleBarcodeScanned}
           onMountError={(err) =>
@@ -490,17 +590,33 @@ export default function QrScannerScreen() {
               </Text>
             </Pressable>
 
+            {/* OCR Text Capture tile — toggles shutter to snap-and-read mode */}
             <Pressable
               onPress={() =>
-                router.push(`/(app)/events/${eventId}/manual-entry`)
+                setCaptureMode((prev) => (prev === 'ocr' ? 'qr' : 'ocr'))
               }
-              disabled={isVerifying}
-              style={styles.modeTile}
+              disabled={isVerifying || isOcrScanning}
+              style={[
+                styles.modeTile,
+                captureMode === 'ocr' && styles.modeTileActive,
+              ]}
               accessibilityRole="button"
-              accessibilityLabel="Manual Ticket Code Entry"
+              accessibilityLabel="Capture ticket text via OCR"
+              accessibilityState={{ selected: captureMode === 'ocr' }}
             >
-              <Ionicons name="keypad-outline" size={22} color="#FFFFFF" />
-              <Text style={styles.modeTileText}>Code Entry</Text>
+              <Ionicons
+                name="text-outline"
+                size={22}
+                color={captureMode === 'ocr' ? '#140E0A' : '#FFFFFF'}
+              />
+              <Text
+                style={[
+                  styles.modeTileText,
+                  captureMode === 'ocr' && styles.modeTileTextActive,
+                ]}
+              >
+                Text Scan
+              </Text>
             </Pressable>
           </View>
 
@@ -527,17 +643,35 @@ export default function QrScannerScreen() {
 
             {/* Center Double-Ring White Scanner Shutter Button */}
             <Pressable
-              onPress={() => releaseLock(true)}
-              disabled={isVerifying}
+              onPress={captureMode === 'ocr' ? handleCaptureOcr : () => releaseLock(true)}
+              disabled={isVerifying || isOcrScanning}
               style={({ pressed }) => [
                 styles.shutterOuterRing,
+                captureMode === 'ocr' && styles.shutterOuterRingOcr,
                 pressed && { transform: [{ scale: 0.96 }] },
               ]}
               accessibilityRole="button"
-              accessibilityLabel="Ready to scan QR code"
+              accessibilityLabel={
+                captureMode === 'ocr'
+                  ? 'Capture image and read ticket text'
+                  : 'Ready to scan QR code'
+              }
             >
-              <View style={styles.shutterInnerCircle}>
-                <Ionicons name="scan-outline" size={26} color="#140E0A" />
+              <View
+                style={[
+                  styles.shutterInnerCircle,
+                  captureMode === 'ocr' && styles.shutterInnerCircleOcr,
+                ]}
+              >
+                {isOcrScanning ? (
+                  <ActivityIndicator size="small" color="#FFFFFF" />
+                ) : (
+                  <Ionicons
+                    name={captureMode === 'ocr' ? 'text' : 'scan-outline'}
+                    size={26}
+                    color={captureMode === 'ocr' ? '#FFFFFF' : '#140E0A'}
+                  />
+                )}
               </View>
             </Pressable>
 
@@ -562,6 +696,16 @@ export default function QrScannerScreen() {
             </Pressable>
           </View>
         </View>
+
+        {/* OCR mode hint banner */}
+        {captureMode === 'ocr' && !isVerifying && (
+          <View style={styles.ocrModeBanner} pointerEvents="none">
+            <Ionicons name="text-outline" size={14} color="#140E0A" />
+            <Text style={styles.ocrModeBannerText}>
+              Point at the TKT… or #TKT… ticket ID and press the shutter
+            </Text>
+          </View>
+        )}
 
         {/* Full-screen Loading Overlay during Server Verification */}
         {isVerifying && (
@@ -633,7 +777,7 @@ const styles = StyleSheet.create({
     marginTop: 1,
   },
   cameraFallback: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     alignItems: 'center',
     justifyContent: 'center',
     padding: 24,
@@ -781,6 +925,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     padding: 4,
   },
+  shutterOuterRingOcr: {
+    borderColor: 'rgba(255, 200, 100, 0.9)',
+    shadowColor: 'rgba(255, 200, 100, 0.6)',
+    shadowOffset: { width: 0, height: 0 },
+    shadowOpacity: 1,
+    shadowRadius: 12,
+    elevation: 6,
+  },
   shutterInnerCircle: {
     width: 62,
     height: 62,
@@ -788,6 +940,29 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  shutterInnerCircleOcr: {
+    backgroundColor: '#B87333', // warm copper — signals OCR mode
+  },
+  ocrModeBanner: {
+    position: 'absolute',
+    bottom: 180,
+    left: 20,
+    right: 20,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    backgroundColor: 'rgba(255, 200, 80, 0.92)',
+    borderRadius: 999,
+    paddingHorizontal: 18,
+    paddingVertical: 10,
+    alignSelf: 'center',
+  },
+  ocrModeBannerText: {
+    fontFamily: FONTS.regular,
+    fontSize: 12.5,
+    color: '#140E0A',
+    flex: 1,
   },
   rightDarkCircleButton: {
     width: 52,
@@ -801,7 +976,7 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
   },
   verifyingOverlay: {
-    ...StyleSheet.absoluteFillObject,
+    ...StyleSheet.absoluteFill,
     backgroundColor: 'rgba(14, 10, 8, 0.72)',
     alignItems: 'center',
     justifyContent: 'center',

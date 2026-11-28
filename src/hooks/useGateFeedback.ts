@@ -1,91 +1,127 @@
 import { useCallback, useEffect, useRef } from 'react';
+import { Platform, Vibration } from 'react-native';
 import * as Haptics from 'expo-haptics';
-import { Audio } from 'expo-av';
-import { Platform } from 'react-native';
+
+interface PlayableAudioPlayer {
+  seekTo: (seconds: number) => Promise<void>;
+  play: () => void;
+  pause: () => void;
+  release?: () => void;
+}
+
+function getOptionalAudioModule(): {
+  createAudioPlayer?: (
+    source: number | string | null | { uri: string }
+  ) => PlayableAudioPlayer;
+} | null {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const modulesCore = require('expo-modules-core');
+    const hasNativeAudio = modulesCore?.requireOptionalNativeModule?.('ExpoAudio');
+    if (!hasNativeAudio) {
+      return null;
+    }
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const expoAudio = require('expo-audio');
+    return expoAudio ?? null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Provides tactile (haptic) and audio feedback for gate scanning outcomes.
- * Gracefully degrades on platforms or devices where audio/haptics are unavailable.
+ * Gracefully degrades on development builds, emulators, or devices where `ExpoAudio`
+ * or `ExpoHaptics` native modules are not compiled into the binary.
  */
 export function useGateFeedback() {
-  const successSoundRef = useRef<Audio.Sound | null>(null);
-  const failureSoundRef = useRef<Audio.Sound | null>(null);
+  const successPlayerRef = useRef<PlayableAudioPlayer | null>(null);
+  const failurePlayerRef = useRef<PlayableAudioPlayer | null>(null);
 
   useEffect(() => {
     let mounted = true;
 
-    async function loadSounds() {
-      try {
-        const [{ sound: successSound }, { sound: failureSound }] =
-          await Promise.all([
-            Audio.Sound.createAsync(
-              require('../../assets/audio/success-sound.mp3'),
-              { shouldPlay: false }
-            ),
-            Audio.Sound.createAsync(
-              require('../../assets/audio/failure-sound.mp3'),
-              { shouldPlay: false }
-            ),
-          ]);
-        if (mounted) {
-          successSoundRef.current = successSound;
-          failureSoundRef.current = failureSound;
-        } else {
-          await successSound.unloadAsync();
-          await failureSound.unloadAsync();
-        }
-      } catch {
-        // Audio asset loading is non-critical
-      }
-    }
+    try {
+      const AudioModule = getOptionalAudioModule();
+      if (AudioModule?.createAudioPlayer) {
+        const successPlayer = AudioModule.createAudioPlayer(
+          require('../../assets/audio/success-sound.mp3')
+        );
+        const failurePlayer = AudioModule.createAudioPlayer(
+          require('../../assets/audio/failure-sound.mp3')
+        );
 
-    loadSounds();
+        if (mounted) {
+          successPlayerRef.current = successPlayer;
+          failurePlayerRef.current = failurePlayer;
+        } else {
+          successPlayer?.release?.();
+          failurePlayer?.release?.();
+        }
+      }
+    } catch {
+      // Audio asset loading is non-critical
+    }
 
     return () => {
       mounted = false;
-      successSoundRef.current?.unloadAsync().catch(() => {});
-      failureSoundRef.current?.unloadAsync().catch(() => {});
+      try {
+        successPlayerRef.current?.release?.();
+      } catch {}
+      try {
+        failurePlayerRef.current?.release?.();
+      } catch {}
     };
+  }, []);
+
+  const playSound = useCallback(async (player: PlayableAudioPlayer | null) => {
+    if (!player) return;
+    try {
+      await player.seekTo(0);
+      player.play();
+    } catch {
+      try {
+        player.play();
+      } catch {}
+    }
   }, []);
 
   const triggerAcceptedFeedback = useCallback(async () => {
     if (Platform.OS !== 'web') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
-        () => {}
-      );
+      try {
+        await Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Success
+        );
+      } catch {
+        Vibration.vibrate(40);
+      }
     }
-    try {
-      await successSoundRef.current?.replayAsync();
-    } catch {
-      // Ignore playback error
-    }
-  }, []);
+    await playSound(successPlayerRef.current);
+  }, [playSound]);
 
   const triggerRejectedFeedback = useCallback(async () => {
     if (Platform.OS !== 'web') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error).catch(
-        () => {}
-      );
+      try {
+        await Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error);
+      } catch {
+        Vibration.vibrate([0, 70, 50, 70]);
+      }
     }
-    try {
-      await failureSoundRef.current?.replayAsync();
-    } catch {
-      // Ignore playback error
-    }
-  }, []);
+    await playSound(failurePlayerRef.current);
+  }, [playSound]);
 
   const triggerWarningFeedback = useCallback(async () => {
     if (Platform.OS !== 'web') {
-      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning).catch(
-        () => {}
-      );
+      try {
+        await Haptics.notificationAsync(
+          Haptics.NotificationFeedbackType.Warning
+        );
+      } catch {
+        Vibration.vibrate(60);
+      }
     }
-    try {
-      await failureSoundRef.current?.replayAsync();
-    } catch {
-      // Ignore playback error
-    }
-  }, []);
+    await playSound(failurePlayerRef.current);
+  }, [playSound]);
 
   return {
     triggerAcceptedFeedback,
@@ -93,4 +129,3 @@ export function useGateFeedback() {
     triggerWarningFeedback,
   };
 }
-

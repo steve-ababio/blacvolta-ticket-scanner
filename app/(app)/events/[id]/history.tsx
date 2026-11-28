@@ -13,6 +13,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { format, parseISO } from 'date-fns';
 import { useEventVerification } from '@/context/EventVerificationContext';
 import { AmbientScreenBackground } from '@/components/AmbientScreenBackground';
+import { AnimatedFilterTabs } from '@/components/AnimatedFilterTabs';
 import { ConnectionBanner } from '@/components/ConnectionBanner';
 import { VerificationOutcomeVisualConfig } from '@/components/StatusBadge';
 import { COLORS } from '@/theme/colors';
@@ -106,33 +107,15 @@ export default function VerificationHistoryScreen() {
           </View>
 
           <View style={styles.tabsRow}>
-            {(
-              [
-                { key: 'all', label: 'All Scans' },
-                { key: 'accepted', label: 'Accepted' },
-                { key: 'rejected', label: 'Rejected' },
-              ] as const
-            ).map((tab) => {
-              const active = filter === tab.key;
-              return (
-                <Pressable
-                  key={tab.key}
-                  onPress={() => setFilter(tab.key)}
-                  style={[styles.tabPill, active && styles.tabPillActive]}
-                  accessibilityRole="tab"
-                  accessibilityState={{ selected: active }}
-                >
-                  <Text
-                    style={[
-                      styles.tabPillText,
-                      active && styles.tabPillTextActive,
-                    ]}
-                  >
-                    {tab.label}
-                  </Text>
-                </Pressable>
-              );
-            })}
+            <AnimatedFilterTabs
+              tabs={[
+                { key: 'all' as const, label: 'All Scans' },
+                { key: 'accepted' as const, label: 'Accepted' },
+                { key: 'rejected' as const, label: 'Rejected' },
+              ]}
+              activeKey={filter}
+              onSelect={(key) => setFilter(key as HistoryFilter)}
+            />
           </View>
         </View>
 
@@ -257,24 +240,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: 8,
     marginTop: 2,
-  },
-  tabPill: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
-    borderRadius: 999,
-    backgroundColor: COLORS.surfacePillGlass,
-  },
-  tabPillActive: {
-    backgroundColor: '#FFFFFF',
-  },
-  tabPillText: {
-    fontFamily: FONTS.regular,
-    fontSize: 12,
-    color: 'rgba(255,255,255,0.88)',
-  },
-  tabPillTextActive: {
-    fontFamily: FONTS.medium,
-    color: '#140E0A',
   },
   listContent: {
     paddingHorizontal: 20,

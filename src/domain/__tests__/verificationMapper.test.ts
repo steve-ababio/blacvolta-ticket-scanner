@@ -62,7 +62,7 @@ describe('verificationMapper — Authoritative Backend Ticket Verification Rules
           notes: '',
           event_id: 42,
         });
-        expect((res.payload as Record<string, unknown>).attendee_name).toBeUndefined();
+        expect((res.payload as unknown as Record<string, unknown>).attendee_name).toBeUndefined();
       }
     });
 

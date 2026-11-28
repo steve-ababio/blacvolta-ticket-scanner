@@ -1,8 +1,9 @@
 import React, { useEffect } from 'react';
-import { Text, TextInput } from 'react-native';
+import { Platform, Text, TextInput } from 'react-native';
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
+import { Ionicons } from '@expo/vector-icons';
 import {
   useFonts,
   Poppins_300Light,
@@ -45,11 +46,28 @@ export default function RootLayout() {
     Poppins_500Medium,
     Poppins_600SemiBold,
     Poppins_700Bold,
+    ...Ionicons.font,
   });
 
   useEffect(() => {
     if (fontsLoaded || fontError) {
       SplashScreen.hideAsync().catch(() => {});
+    }
+
+    // Register PWA service worker on web in production or when supported
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && 'serviceWorker' in navigator) {
+      window.addEventListener('load', () => {
+        navigator.serviceWorker
+          .register('/sw.js')
+          .then((reg) => {
+            if (__DEV__) {
+              console.log('[PWA] Service Worker registered with scope:', reg.scope);
+            }
+          })
+          .catch((err) => {
+            console.warn('[PWA] Service Worker registration failed:', err);
+          });
+      });
     }
   }, [fontsLoaded, fontError]);
 
@@ -61,7 +79,7 @@ export default function RootLayout() {
     <SafeAreaProvider>
       <AuthProvider>
         <EventVerificationProvider>
-          <StatusBar style="light" backgroundColor={COLORS.background} />
+          <StatusBar style="light" />
           <Stack
             screenOptions={{
               headerShown: false,

@@ -41,8 +41,8 @@ export const EventService = {
       resolvedUserType === 'admin' ? '/api/events' : '/api/v2/merchant/events';
 
     const query = new URLSearchParams({
-      date_from: startDate,
-      date_to: endDate,
+      start_date: startDate,
+      end_date: endDate,
       page: String(page),
       limit: String(limit),
       status: 'published',

@@ -1,0 +1,22 @@
+# EAS Build ignore file
+# Ignore local android/ios build artifacts so EAS generates clean builds or prebuilds cleanly
+node_modules/
+.expo/
+dist/
+web-build/
+
+# Android local build artifacts
+android/build/
+android/app/build/
+android/.gradle/
+android/app/.cxx/
+android/local.properties
+android/.idea/
+android/*.iml
+
+# iOS local build artifacts
+ios/build/
+ios/Pods/
+
+# Environment files
+.env.local
